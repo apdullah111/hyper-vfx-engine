@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..core import cache, covers, library, profiles, runtimes, settings as settings_mod
+from ..core import cache, covers, library, profiles, runtimes, saves, settings as settings_mod
 from ..core import verdict as verdict_mod
 from ..core.engine import Engine, Report
 from ..core.winapi import open_in_explorer
@@ -50,17 +50,20 @@ class LaunchWorker(QThread):
     done = Signal(object)
     closed = Signal(object)
 
-    def __init__(self, engine: Engine, game: library.Game, level: str, profile_id: str):
+    def __init__(self, engine: Engine, game: library.Game, level: str, profile_id: str,
+                 save_choice: str = ""):
         super().__init__()
         self.engine = engine
         self.game = game
         self.level = level
         self.profile_id = profile_id
+        self.save_choice = save_choice
 
     def run(self) -> None:
         report = self.engine.launch(
             self.game, self.level, self.profile_id, wait=True,
             on_line=self.line.emit, on_exit=self.closed.emit,
+            save_choice=self.save_choice,
         )
         self.done.emit(report)
 
@@ -553,17 +556,43 @@ class MainWindow(QMainWindow):
         game = self.games[index]
         level = self.level_box.currentData()
         profile_id = self.profile_box.currentData() or ""
+        save_choice = self._ask_save_conflict(game)
         game.profile = profile_id
         self._save_library()
         sound.play(self.layout_.cache, self.engine.settings.sound)
         self._log(f"بشغّل {game.name} بمستوى {level} ...")
         self.launch_btn.setEnabled(False)
-        self.worker = LaunchWorker(self.engine, game, level, profile_id)
+        self.worker = LaunchWorker(self.engine, game, level, profile_id, save_choice)
         self.worker.line.connect(self._log)
         self.worker.done.connect(self._launch_done)
         self.worker.closed.connect(self._game_closed)
         self.worker.start()
         QTimer.singleShot(300, self._refresh_status)
+
+    def _ask_save_conflict(self, game: library.Game) -> str:
+        """If the PC and the drive both have saves, he decides. Nothing is merged."""
+        try:
+            plan = saves.plan(self.layout_, game.id, game.name)
+        except Exception:
+            return ""
+        if not plan.conflicts:
+            return ""
+        names = "، ".join(entry.machine_path.name for entry in plan.conflicts)
+        box = QMessageBox(self)
+        box.setWindowTitle("تعارض في ملفات الحفظ")
+        box.setText(
+            f"الجهاز ده فيه ملفات حفظ لـ {names}، والهارد فيه ملفات حفظ كمان.\n"
+            "مش هلمس أي حاجة غير لما تختار."
+        )
+        machine_btn = box.addButton("استخدم حفظ الجهاز (هيتنسخ للهارد)", QMessageBox.AcceptRole)
+        drive_btn = box.addButton("استخدم حفظ الهارد", QMessageBox.AcceptRole)
+        box.addButton("سيبها زي ما هي", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is machine_btn:
+            return "machine"
+        if box.clickedButton() is drive_btn:
+            return "drive"
+        return ""
 
     def _launch_done(self, report: Report) -> None:
         for line in report.lines():

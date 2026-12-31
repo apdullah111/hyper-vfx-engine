@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-FOLDERS = ("cache", "backups", "profiles", "wrappers", "runtimes", "logs", "state")
+FOLDERS = ("cache", "backups", "profiles", "wrappers", "runtimes", "saves", "logs", "state")
 
 
 def app_root() -> Path:
@@ -62,6 +62,10 @@ class Layout:
     @property
     def runtimes(self) -> Path:
         return self.root / "runtimes"
+
+    @property
+    def saves(self) -> Path:
+        return self.root / "saves"
 
     @property
     def logs(self) -> Path:

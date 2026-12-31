@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import power
+from . import power, saves
 from .journal import Journal, Op
 from .paths import Layout
 
@@ -58,12 +58,18 @@ def _noop(op: Op) -> UndoResult:
     return UndoResult(op.kind, True, "إعداد مؤقت للعملية - اترجع لوحده بقفل البرنامج")
 
 
+def _restore_save_link(op: Op) -> UndoResult:
+    ok, message = saves.restore(op)
+    return UndoResult(op.kind, ok, message)
+
+
 HANDLERS = {
     "file": _restore_file,
     "power_plan": _restore_power,
     "pagefile": _restore_pagefile,
     "env": _noop,
     "note": _noop,
+    "save_link": _restore_save_link,
 }
 
 

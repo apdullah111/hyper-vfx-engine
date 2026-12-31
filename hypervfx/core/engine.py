@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import cache, library, power, process, profiles, runtimes, settings as settings_mod, undo, verdict, wrappers
+from . import cache, library, power, process, profiles, runtimes, saves, settings as settings_mod, undo, verdict, wrappers
 from .hardware import Hardware, detect
 from .journal import Journal
 from .paths import Layout
@@ -182,7 +182,7 @@ class Engine:
     # -- launch -------------------------------------------------------------
     def launch(self, game: library.Game, level: str = "NORMAL",
                profile_id: str = "", wait: bool = True,
-               on_line=None, on_exit=None) -> Report:
+               on_line=None, on_exit=None, save_choice: str = "") -> Report:
         report = Report()
         info, verd = self.analyse(game)
         self.log(f"تشغيل {game.name} - {verd.headline}")
@@ -236,7 +236,19 @@ class Engine:
             else:
                 report.add("مكتبات التشغيل", True, "كل المكتبات اللي اللعبة بتطلبها موجودة على الجهاز")
 
-        # 3) config profile
+        # 3) portable saves: the game writes to the drive, the PC gets its folders back on OFF
+        save_plan = saves.plan(self.layout, game.id, game.name)
+        if save_plan.entries:
+            done, problems = saves.apply(
+                self.layout, save_plan.entries, journal, backup_dir, choice=save_choice
+            )
+            if done or problems:
+                report.add("الحفظ المحمول", not problems, " · ".join(done + problems))
+                self.log("الحفظ المحمول: " + " · ".join(done + problems))
+        else:
+            report.add("الحفظ المحمول", True, "ملقيتش مجلد حفظ لهذه اللعبة على الجهاز ده")
+
+        # 4) config profile
         if profile_id:
             profile = next((p for p in profiles.list_profiles(self.layout) if p.id == profile_id), None)
             if profile:
@@ -245,7 +257,7 @@ class Engine:
             else:
                 report.add("بروفايل الإعدادات", False, f"مفيش بروفايل بالاسم {profile_id}")
 
-        # 4) launch with the session environment
+        # 5) launch with the session environment
         env, cache_dir = cache.session_env(self.layout, journal.session.id)
         try:
             proc = process.spawn(Path(game.exe), env=env)
