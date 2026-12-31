@@ -85,12 +85,21 @@ def test_dotnet_gets_its_own_note(tmp_path):
     assert any(".NET" in note for note in result.notes)
 
 
-def test_collect_is_a_no_op_off_windows(tmp_path):
+def test_collect_from_host_behaves_per_platform(tmp_path):
+    """On Windows it really harvests the installed runtimes; elsewhere it must be a safe no-op."""
+    import os
+    from pathlib import Path as _Path
+
     layout = Layout(tmp_path)
     layout.ensure()
     collected, missing = runtimes.collect_from_host(layout)
-    assert collected == []
-    assert missing
+    if os.name == "nt":
+        assert collected, "expected the Windows runner to have redistributable DLLs installed"
+        assert all(runtimes.is_wanted(_Path(item).name) for item in collected)
+        assert (layout.runtimes / "x64").is_dir()
+    else:
+        assert collected == []
+        assert missing
 
 
 def test_is_wanted_matches_the_runtime_families():
