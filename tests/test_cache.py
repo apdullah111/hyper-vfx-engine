@@ -60,3 +60,24 @@ def test_cleanup_all_removes_every_session(tmp_path):
     make_session(layout, "two", 1, 0)
     assert cache.cleanup_all(layout) == 2
     assert cache.size_bytes(layout.cache) == 0
+
+
+def test_write_speed_is_measured_and_classified(tmp_path):
+    from hypervfx.core.cache import drive_class, measure_write_mbps
+
+    speed = measure_write_mbps(tmp_path, megabytes=2)
+    assert speed > 0
+    assert drive_class(speed) in ("slow", "medium", "fast")
+    assert drive_class(5) == "slow"
+    assert drive_class(120) == "fast"
+    assert drive_class(0) == "unknown"
+
+
+def test_session_env_can_keep_temp_off_the_drive(tmp_path):
+    from hypervfx.core import cache
+
+    layout = Layout(tmp_path)
+    layout.ensure()
+    env, cache_dir = cache.session_env(layout, "s1", base_env={"TEMP": "C:/Temp"}, route_temp_to_drive=False)
+    assert env["TEMP"] == "C:/Temp"
+    assert env["DXVK_STATE_CACHE_PATH"].startswith(str(cache_dir))

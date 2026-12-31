@@ -54,6 +54,8 @@ class Engine:
         self._proc = None
         self._lock = threading.Lock()
         self.log_lines: list[str] = []
+        self.drive_mbps = 0.0
+        self.route_temp_to_drive = True
 
     # -- logging ------------------------------------------------------------
     def log(self, message: str) -> None:
@@ -151,6 +153,19 @@ class Engine:
             else:
                 report.add("خطة الطاقة", True, "مفيش خطة High Performance على الجهاز، سبتها زي ما هي")
 
+            if not self.drive_mbps:
+                self.drive_mbps = cache.measure_write_mbps(self.layout.root)
+            speed_class = cache.drive_class(self.drive_mbps)
+            self.route_temp_to_drive = speed_class in ("fast", "medium", "unknown")
+            if speed_class == "slow":
+                report.add("سرعة الهارد", False,
+                           f"الكتابة على الهارد {self.drive_mbps} MB/s - بطيء جداً، "
+                           "فالكاش المؤقت مش هيتوجّه للهارد (الألعاب بتعلّق على الكتابة البطيئة). "
+                           "كاش الـ shaders بس هو اللي هيفضل عليه.")
+                self.log(f"الهارد بطيء ({self.drive_mbps} MB/s): الكاش المؤقت اتحوّل بره الهارد")
+            else:
+                report.add("سرعة الهارد", True,
+                           f"الكتابة على الهارد {self.drive_mbps} MB/s ({speed_class})")
             cache_dir = self.layout.session_cache(self.journal.session.id)
             report.add("الكاش", True, f"كاش الجلسة على الهارد: {cache_dir.name}")
 
@@ -258,7 +273,9 @@ class Engine:
                 report.add("بروفايل الإعدادات", False, f"مفيش بروفايل بالاسم {profile_id}")
 
         # 5) launch with the session environment
-        env, cache_dir = cache.session_env(self.layout, journal.session.id)
+        env, cache_dir = cache.session_env(
+            self.layout, journal.session.id, route_temp_to_drive=self.route_temp_to_drive
+        )
         try:
             proc = process.spawn(Path(game.exe), env=env)
         except OSError as exc:

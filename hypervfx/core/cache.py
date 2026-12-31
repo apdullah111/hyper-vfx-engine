@@ -24,17 +24,58 @@ CACHE_VARS = (
 )
 
 
-def session_env(layout: Layout, session_id: str, base_env: dict | None = None) -> tuple[dict, Path]:
-    """Return an environment for the game with every temp/cache path on the drive."""
+def measure_write_mbps(path: Path, megabytes: int = 8) -> float:
+    """Write a throwaway file to the drive and time it. 0.0 when it cannot be measured."""
+    path.mkdir(parents=True, exist_ok=True)
+    probe = path / ".hypervfx-speed-test"
+    payload = b"\0" * (1024 * 1024)
+    started = time.perf_counter()
+    try:
+        with probe.open("wb") as handle:
+            for _ in range(max(1, megabytes)):
+                handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        return 0.0
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+    elapsed = max(time.perf_counter() - started, 1e-6)
+    return round(megabytes / elapsed, 1)
+
+
+def drive_class(mbps: float) -> str:
+    """USB 2.0 tops out around 25 MB/s real writes; a game stalling on that is worse than a cache."""
+    if mbps <= 0:
+        return "unknown"
+    if mbps < 15:
+        return "slow"
+    if mbps < 45:
+        return "medium"
+    return "fast"
+
+
+def session_env(layout: Layout, session_id: str, base_env: dict | None = None,
+                route_temp_to_drive: bool = True) -> tuple[dict, Path]:
+    """Environment for the game.
+
+    Persistent caches (shader/DXVK) always live on the drive - they pay for
+    themselves across sessions. High-churn temp only goes there when the drive is
+    fast enough to be worth it; otherwise the PC's own temp is left alone.
+    """
     cache_dir = layout.session_cache(session_id)
     shader_dir = cache_dir / "shaders"
     shader_dir.mkdir(parents=True, exist_ok=True)
     env = dict(base_env if base_env is not None else os.environ)
-    env["TEMP"] = str(cache_dir)
-    env["TMP"] = str(cache_dir)
-    env["TMPDIR"] = str(cache_dir)
+    if route_temp_to_drive:
+        env["TEMP"] = str(cache_dir)
+        env["TMP"] = str(cache_dir)
+        env["TMPDIR"] = str(cache_dir)
+        env["DXVK_LOG_PATH"] = str(cache_dir)
     env["DXVK_STATE_CACHE_PATH"] = str(shader_dir)
-    env["DXVK_LOG_PATH"] = str(cache_dir)
     env["__GL_SHADER_DISK_CACHE_PATH"] = str(shader_dir)
     env["MESA_SHADER_CACHE_DIR"] = str(shader_dir)
     env["HYPERVFX_SESSION"] = session_id
