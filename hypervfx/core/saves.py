@@ -1,18 +1,27 @@
-"""Portable saves: keep the game's save files on the drive, not on the PC.
+"""Portable saves that live inside the game's own folder on the drive.
 
-The shape that is safe:
-  1. find the save/settings folders the game would use on this machine,
-  2. copy them onto the drive once,
-  3. swap the machine's folder for a link that points at the drive copy,
-  4. on OFF, drop the link and put the machine's own folder back untouched.
+The shape he asked for: a game's saves belong in the game's folder, so the drive
+carries them and launching the game from that folder on any machine continues
+from where he stopped.
 
-Nothing is ever merged silently. If the machine already has saves AND the drive
-already has saves for that game, the plan marks it as a conflict and the caller
-has to choose; apply() will not touch a conflicting folder on its own.
+How that is actually achieved, and what it costs:
+  * the canonical store is <game folder>\\HyperVFX-Saves\\<label>
+  * the PC's own save folder (Documents\\My Games, Saved Games, AppData\\...,
+    LocalLow) is turned into a junction that points at that store
+  * the junction is LEFT IN PLACE after the session, which is what makes the game
+    keep writing to the drive even when it is started without this tool
+  * the trade-off, stated plainly: while the drive is unplugged, those folders do
+    not exist on the PC. Settings has one button that removes every link and puts
+    the original folders back.
+
+A game whose save path is hard-coded cannot be redirected without a link like
+this; there is no way around it short of a per-game plugin. Games that accept a
+save-directory argument are handled by the profile manifest instead.
 """
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import shutil
 import subprocess
@@ -23,8 +32,9 @@ from .journal import Journal
 from .paths import Layout
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+STORE_DIRNAME = "HyperVFX-Saves"
+LINKS_FILE = "save-links.json"
 
-# Where Windows games keep saves and settings. {name} is the game or engine name.
 PATTERNS = (
     ("%USERPROFILE%/Saved Games/{name}", "saved-games"),
     ("%USERPROFILE%/Documents/My Games/{name}", "my-games"),
@@ -67,7 +77,6 @@ class SavePlan:
 
 
 def _expand(pattern: str, name: str, roots: dict | None = None) -> Path | None:
-    """Resolve one pattern. `roots` lets tests (and other users) supply the base paths."""
     raw = pattern.replace("{name}", name)
     source = dict(os.environ)
     if roots:
@@ -83,7 +92,6 @@ def _expand(pattern: str, name: str, roots: dict | None = None) -> Path | None:
 
 
 def is_link(path: Path) -> bool:
-    """True for a junction or a symlink (junctions are what we create on Windows)."""
     try:
         if os.path.islink(path):
             return True
@@ -116,12 +124,11 @@ def link_dir(link: Path, target: Path) -> bool:
 
 
 def unlink_dir(link: Path) -> bool:
-    """Remove the link itself, never the folder it points at."""
     try:
         if not is_link(link):
             return False
         if os.name == "nt":
-            os.rmdir(link)          # removes the junction, leaves the target
+            os.rmdir(link)
         else:
             link.unlink()
         return True
@@ -138,12 +145,12 @@ def _has_files(path: Path) -> bool:
     return False
 
 
-def drive_dir(layout: Layout, game_id: str, label: str) -> Path:
-    return layout.saves / game_id / label
+def store_dir(game_dir: Path, label: str) -> Path:
+    return Path(game_dir) / STORE_DIRNAME / label
 
 
-def plan(layout: Layout, game_id: str, name: str, extra_names: tuple[str, ...] = (),
-         roots: dict | None = None) -> SavePlan:
+def plan(layout: Layout, game_id: str, name: str, game_dir: Path | None = None,
+         extra_names: tuple[str, ...] = (), roots: dict | None = None) -> SavePlan:
     """Work out what would happen for this game, without changing anything."""
     result = SavePlan()
     seen: set[str] = set()
@@ -159,7 +166,7 @@ def plan(layout: Layout, game_id: str, name: str, extra_names: tuple[str, ...] =
             seen.add(key)
             if not machine_path.exists() and not is_link(machine_path):
                 continue
-            drive_path = drive_dir(layout, game_id, label)
+            drive_path = store_dir(game_dir or layout.saves, label)
             machine_files = _has_files(machine_path)
             drive_files = _has_files(drive_path)
             if machine_files and drive_files:
@@ -174,24 +181,54 @@ def plan(layout: Layout, game_id: str, name: str, extra_names: tuple[str, ...] =
     return result
 
 
-def apply(layout: Layout, entries: list[SaveEntry], journal: Journal,
-          backup_dir: Path, choice: str = "") -> tuple[list[str], list[str]]:
-    """Redirect the machine folders to the drive. Returns (done, problems).
+# -- persistent link registry ------------------------------------------------
+def links_file(layout: Layout) -> Path:
+    return layout.state / LINKS_FILE
 
-    choice: "" leaves conflicts alone, "machine" wins for conflicts (copy the PC's
-    saves onto the drive first), "drive" wins for conflicts (the drive copy is used).
+
+def active_links(layout: Layout) -> list[dict]:
+    path = links_file(layout)
+    if not path.exists():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("links", [])
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _save_links(layout: Layout, links: list[dict]) -> None:
+    path = links_file(layout)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"links": links}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _remember(layout: Layout, link: Path, target: Path, backup: Path | None) -> None:
+    links = [item for item in active_links(layout) if item.get("link") != str(link)]
+    links.append({"link": str(link), "target": str(target),
+                  "backup": str(backup) if backup else ""})
+    _save_links(layout, links)
+
+
+def apply(layout: Layout, entries: list[SaveEntry], journal: Journal | None,
+          backup_dir: Path, choice: str = "") -> tuple[list[str], list[str]]:
+    """Point the machine's save folders at the store inside the game folder.
+
+    The link is deliberately left in place afterwards: that is what keeps the game
+    writing to the drive when it is launched without this tool.
     """
     done: list[str] = []
     problems: list[str] = []
     for entry in entries:
         if entry.state == CONFLICT and not choice:
             problems.append(
-                f"تعارض في {entry.machine_path.name}: الجهاز فيه ملفات حفظ والهارد فيه ملفات حفظ. محتاج تختار."
+                f"تعارض في {entry.machine_path.name}: الجهاز فيه ملفات حفظ واللعبة فيها ملفات حفظ. محتاج تختار."
             )
             continue
         if is_link(entry.machine_path):
-            done.append(f"{entry.machine_path.name}: متوجّه للهارد بالفعل")
+            _remember(layout, entry.machine_path, entry.drive_path, None)
+            done.append(f"{entry.machine_path.name}: متوجّه لفولدر اللعبة بالفعل")
             continue
+
         backup_path: Path | None = None
         if entry.state in (MACHINE_ONLY, CONFLICT):
             if entry.state == CONFLICT and choice == "drive":
@@ -201,7 +238,6 @@ def apply(layout: Layout, entries: list[SaveEntry], journal: Journal,
                     shutil.rmtree(backup_path, ignore_errors=True)
                 shutil.move(str(entry.machine_path), str(backup_path))
             else:
-                # copy the machine's saves onto the drive (never delete them here)
                 entry.drive_path.mkdir(parents=True, exist_ok=True)
                 for item in entry.machine_path.iterdir():
                     target = entry.drive_path / item.name
@@ -216,28 +252,46 @@ def apply(layout: Layout, entries: list[SaveEntry], journal: Journal,
                 if backup_path.exists():
                     shutil.rmtree(backup_path, ignore_errors=True)
                 shutil.move(str(entry.machine_path), str(backup_path))
-        elif entry.state == DRIVE_ONLY:
-            if entry.machine_path.exists():
-                backup_path = backup_dir / "saves" / entry.label
-                backup_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(entry.machine_path), str(backup_path))
+        elif entry.state == DRIVE_ONLY and entry.machine_path.exists():
+            backup_path = backup_dir / "saves" / entry.label
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(entry.machine_path), str(backup_path))
 
-        journal.record(
-            "save_link",
-            note=f"حفظ {entry.label}: {entry.machine_path} -> الهارد",
-            link=str(entry.machine_path),
-            target=str(entry.drive_path),
-            backup=str(backup_path) if backup_path else None,
-        )
         if link_dir(entry.machine_path, entry.drive_path):
-            done.append(f"{entry.machine_path.name}: الحفظ بقى على الهارد")
+            _remember(layout, entry.machine_path, entry.drive_path, backup_path)
+            done.append(f"{entry.machine_path.name}: الحفظ جوّه فولدر اللعبة على الهارد")
         else:
-            problems.append(f"مقدرتش أوجّه {entry.machine_path.name} للهارد")
+            problems.append(f"مقدرتش أوجّه {entry.machine_path.name} لفولدر اللعبة")
+    return done, problems
+
+
+def restore_saves(layout: Layout) -> tuple[list[str], list[str]]:
+    """Remove every link this tool made and put the machine's own folders back."""
+    done: list[str] = []
+    problems: list[str] = []
+    remaining: list[dict] = []
+    for item in active_links(layout):
+        link = Path(item.get("link", ""))
+        backup = item.get("backup") or ""
+        try:
+            if is_link(link):
+                unlink_dir(link)
+            if backup and Path(backup).exists():
+                if link.exists():
+                    shutil.rmtree(link, ignore_errors=True)
+                shutil.move(backup, str(link))
+                done.append(f"رجّعت {link.name} زي ما كان")
+            else:
+                done.append(f"شلت ربط {link.name}")
+        except OSError as exc:
+            problems.append(f"{link.name}: {exc}")
+            remaining.append(item)
+    _save_links(layout, remaining)
     return done, problems
 
 
 def restore(op) -> tuple[bool, str]:
-    """Undo one save redirect: drop the link, put the machine's folder back."""
+    """Compatibility with journals written by the previous save design."""
     link = Path(op.data.get("link", ""))
     backup = op.data.get("backup")
     try:

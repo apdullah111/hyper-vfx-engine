@@ -46,6 +46,7 @@ class Game:
     folder: str
     profile: str = ""
     cover: str = ""
+    verdict: str = ""
     arch: str = ""
     directx: str = ""
     build_year: int = 0

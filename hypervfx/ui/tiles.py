@@ -156,6 +156,14 @@ class GameTile(QWidget):
                 line,
             )
 
+        badge = {"good": "#22d3a7", "marginal": "#f5b642", "hard": "#f5b642", "no": "#ff5470"}.get(
+            self.game.verdict
+        )
+        if badge:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(badge))
+            painter.drawEllipse(QRectF(rect.right() - 24, rect.top() + 12, 10, 10))
+
         if self.game.directx:
             painter.setPen(QColor(139, 154, 181))
             small = QFont("Segoe UI", 8)

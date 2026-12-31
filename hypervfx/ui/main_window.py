@@ -1,4 +1,9 @@
-"""Console interface: splash, then a row of game tiles with a pre-flight verdict."""
+"""Console interface: a splash, then a wall of game tiles. Nothing to switch on.
+
+Selecting a game is the whole interaction: the engine applies the profile, launches
+it, and puts the machine back when the game exits. The verdict on each tile is
+advice, never a lock.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -33,58 +38,58 @@ from .splash import Splash
 from .theme import ACCENT, BAD, MUTED, OK, WARN
 from .tiles import TileRow
 
-LEVELS = [
-    ("VERY HIGH", "VERY HIGH"),
-    ("NORMAL", "NORMAL"),
-    ("LOW", "LOW"),
-]
-LEVEL_HELP = {
-    "VERY HIGH": "أقصى حاجة: تفريغ رام، أولوية عالية، كاش على الهارد، وحقن DXVK لو اللعبة DirectX 9/11.",
-    "NORMAL": "نفس الخطوات بدون أي تعديل جوّه إعدادات اللعبة.",
-    "LOW": "خطة الطاقة والكاش والأولوية بس.",
-}
-
 
 class LaunchWorker(QThread):
     line = Signal(str)
     done = Signal(object)
     closed = Signal(object)
 
-    def __init__(self, engine: Engine, game: library.Game, level: str, profile_id: str,
-                 save_choice: str = ""):
+    def __init__(self, engine: Engine, game: library.Game, profile_id: str, save_choice: str = ""):
         super().__init__()
         self.engine = engine
         self.game = game
-        self.level = level
         self.profile_id = profile_id
         self.save_choice = save_choice
 
     def run(self) -> None:
         report = self.engine.launch(
-            self.game, self.level, self.profile_id, wait=True,
+            self.game, "", self.profile_id, wait=True,
             on_line=self.line.emit, on_exit=self.closed.emit,
             save_choice=self.save_choice,
         )
         self.done.emit(report)
 
 
-class CoverWorker(QThread):
-    """Finds cover art for games that do not have one yet, off the UI thread."""
+class ScanWorker(QThread):
+    """Scans the drive, finds covers and a verdict for every game, off the UI thread."""
 
-    found = Signal(int, str)
+    progress = Signal(str)
+    finished_games = Signal(object)
 
-    def __init__(self, games: list[library.Game]):
+    def __init__(self, engine: Engine, root: Path, existing: list[library.Game]):
         super().__init__()
-        self.games = games
+        self.engine = engine
+        self.root = root
+        self.existing = existing
 
     def run(self) -> None:
-        for index, game in enumerate(self.games):
-            if game.cover and Path(game.cover).exists():
-                continue
-            cover = covers.find_cover(Path(game.folder))
-            if cover is not None:
-                game.cover = str(cover)
-                self.found.emit(index, str(cover))
+        self.progress.emit("بفحص الهارد عن الألعاب...")
+        found = library.scan(self.root)
+        games = library.merge(self.existing, found)
+        for index, game in enumerate(games):
+            self.progress.emit(f"بجهّز {game.name} ({index + 1}/{len(games)})")
+            if not game.cover:
+                cover = covers.find_cover(Path(game.folder))
+                if cover:
+                    game.cover = str(cover)
+            if not game.verdict:
+                try:
+                    _info, verd = self.engine.analyse(game)
+                    game.verdict = verd.level
+                except Exception:
+                    game.verdict = ""
+        library.save(self.engine.layout, games, str(self.root))
+        self.finished_games.emit(games)
 
 
 class SettingsDialog(QDialog):
@@ -92,16 +97,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.engine = engine
         self.setWindowTitle("الإعدادات")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(500)
         layout = QVBoxLayout(self)
-
-        layout.addWidget(QLabel("مستوى التدخل الافتراضي"))
-        self.level_box = QComboBox()
-        for key, _label in LEVELS:
-            self.level_box.addItem(key, key)
-        index = self.level_box.findData(engine.settings.level)
-        self.level_box.setCurrentIndex(max(0, index))
-        layout.addWidget(self.level_box)
 
         layout.addWidget(QLabel("أقصى حجم لمجلد الكاش على الهارد (جيجا)"))
         self.cache_box = QDoubleSpinBox()
@@ -123,14 +120,18 @@ class SettingsDialog(QDialog):
         collect = QPushButton("اجمع مكتبات التشغيل من الجهاز ده")
         collect.clicked.connect(self._collect_runtimes)
         layout.addWidget(collect)
-        clear = QPushButton("امسح الكاش دلوقتي")
-        clear.clicked.connect(self._clear)
-        layout.addWidget(clear)
-        self._refresh_usage()
+
+        layout.addWidget(QLabel("ملفات الحفظ"))
+        self.saves_label = QLabel()
+        layout.addWidget(self.saves_label)
+        unlink = QPushButton("فك ربط الحفظ ورجّع مجلدات الجهاز الأصلية")
+        unlink.clicked.connect(self._restore_saves)
+        layout.addWidget(unlink)
 
         note = QLabel(
-            "الكاش بيتقفل على الحجم ده: أول ما يوصل السقف، الأقدم بيتمسح الأول. "
-            "مفيش أي حاجة بتتكتب على قرص النظام."
+            "الحفظ بيتخزن جوّه فولدر اللعبة على الهارد، ومجلدات الجهاز بتتوصّل بيه، "
+            "فاللعبة بتكمل من نفس المكان حتى لو شغلتها من غير البرنامج. "
+            "لو الهارد مش موصول، المجلدات دي مش هتلاقيها - والزرار اللي فوق بيرجّع كل حاجة."
         )
         note.setWordWrap(True)
         note.setObjectName("Muted")
@@ -140,34 +141,38 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._refresh()
 
-    def _refresh_usage(self) -> None:
-        used = cache.size_bytes(self.engine.layout.cache)
-        self.usage.setText(f"الكاش المستخدم دلوقتي: {cache.human(used)}")
+    def _refresh(self) -> None:
+        self.usage.setText(f"الكاش المستخدم دلوقتي: {cache.human(cache.size_bytes(self.engine.layout.cache))}")
         counts = runtimes.inventory(self.engine.layout)
-        if counts:
-            self.runtime_label.setText(
-                " · ".join(f"{arch}: {count} ملف" for arch, count in counts.items())
-            )
-        else:
-            self.runtime_label.setText("فاضية - اضغط الزرار اللي تحت مرة واحدة على جهاز فيه الألعاب شغالة")
+        self.runtime_label.setText(
+            " · ".join(f"{arch}: {count} ملف" for arch, count in counts.items())
+            if counts else "فاضية - اضغط الزرار اللي تحت مرة واحدة على جهاز فيه الألعاب شغالة"
+        )
+        links = saves.active_links(self.engine.layout)
+        self.saves_label.setText(
+            f"{len(links)} مجلد حفظ متوصّل بفولدر اللعبة" if links else "مفيش مجلدات حفظ متوصّلة"
+        )
 
     def _collect_runtimes(self) -> None:
         collected, missing = runtimes.collect_from_host(self.engine.layout)
-        self._refresh_usage()
+        self._refresh()
         message = f"اتجمع {len(collected)} ملف على الهارد."
         if missing:
             message += "\nمش موجود على الجهاز ده: " + ", ".join(missing[:8])
         QMessageBox.information(self, "مكتبات التشغيل", message)
 
-    def _clear(self) -> None:
-        removed = cache.cleanup_all(self.engine.layout)
-        self._refresh_usage()
-        QMessageBox.information(self, "الكاش", f"اتمسح {removed} جلسة من الكاش.")
+    def _restore_saves(self) -> None:
+        done, problems = self.engine.restore_saves()
+        self._refresh()
+        message = "\n".join(done[:10]) or "مفيش حاجة محتاجة ترجيع"
+        if problems:
+            message += "\n\nمشاكل:\n" + "\n".join(problems[:5])
+        QMessageBox.information(self, "ملفات الحفظ", message)
 
     def _save(self) -> None:
         settings = self.engine.settings
-        settings.level = self.level_box.currentData()
         settings.cache_limit_gb = float(self.cache_box.value())
         settings.sound = self.sound_box.isChecked()
         settings_mod.save(self.engine.layout, settings)
@@ -198,22 +203,23 @@ class HardwareDialog(QDialog):
             ("VRAM", hw.vram_text),
             ("Vulkan", "متاح" if hw.vulkan else "مش متاح (DXVK مش هيشتغل)"),
             ("مكان التشغيل", engine.describe_drive()),
+            ("المستوى التلقائي", engine.auto_level()),
         ]
         for label, value in rows:
             row = QHBoxLayout()
             name = QLabel(label)
             name.setObjectName("Muted")
-            name.setFixedWidth(120)
+            name.setFixedWidth(130)
             val = QLabel(str(value) or "-")
             val.setWordWrap(True)
             row.addWidget(name)
             row.addWidget(val, 1)
             layout.addLayout(row)
         for note in hw.notes:
-            label = QLabel(f"• {note}")
-            label.setWordWrap(True)
-            label.setObjectName("Muted")
-            layout.addWidget(label)
+            item = QLabel(f"• {note}")
+            item.setWordWrap(True)
+            item.setObjectName("Muted")
+            layout.addWidget(item)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
@@ -227,7 +233,7 @@ class MainWindow(QMainWindow):
         self.layout_ = engine.layout
         self.games: list[library.Game] = []
         self.worker: LaunchWorker | None = None
-        self.cover_worker: CoverWorker | None = None
+        self.scanner: ScanWorker | None = None
         self.current_index = -1
 
         self.setWindowTitle("HYPER-VFX // ENGINE")
@@ -236,11 +242,9 @@ class MainWindow(QMainWindow):
         self._build()
 
         self.pad = GamepadWatcher(self)
-        # The strip is right-to-left, so "right" walks back toward the first tile.
         self.pad.left.connect(lambda: self._move(1))
         self.pad.right.connect(lambda: self._move(-1))
         self.pad.accept.connect(self._launch_current)
-        self.pad.back.connect(self._off_clicked)
         self.pad.menu.connect(self._open_settings)
         self.pad.start()
 
@@ -265,7 +269,7 @@ class MainWindow(QMainWindow):
         top.addStretch(1)
         self.hw_button = QPushButton("مواصفات الجهاز")
         self.hw_button.clicked.connect(self._show_hardware)
-        self.status_pill = QLabel("متوقف")
+        self.status_pill = QLabel("جاهز")
         self.status_pill.setObjectName("Pill")
         top.addWidget(self.hw_button)
         top.addWidget(self.status_pill)
@@ -286,9 +290,9 @@ class MainWindow(QMainWindow):
         detail_layout.setContentsMargins(16, 12, 16, 12)
         detail_layout.setSpacing(16)
         left = QVBoxLayout()
-        self.game_title = QLabel("مفيش لعبة مختارة")
+        self.game_title = QLabel("بجهّز الألعاب...")
         self.game_title.setObjectName("SectionTitle")
-        self.verdict_label = QLabel("ضيف لعبة أو افحص فولدر الألعاب، وهقولك قبل التشغيل هتشتغل ولا لأ.")
+        self.verdict_label = QLabel("")
         self.verdict_label.setWordWrap(True)
         self.verdict_label.setAlignment(Qt.AlignTop | Qt.AlignRight)
         left.addWidget(self.game_title)
@@ -296,13 +300,10 @@ class MainWindow(QMainWindow):
         detail_layout.addLayout(left, 1)
 
         right = QVBoxLayout()
-        right.addWidget(QLabel("مستوى التدخل"))
-        self.level_box = QComboBox()
-        for key, label in LEVELS:
-            self.level_box.addItem(label, key)
-        self.level_box.setMinimumWidth(170)
-        self.level_box.currentIndexChanged.connect(self._level_changed)
-        right.addWidget(self.level_box)
+        right.addWidget(QLabel("المستوى التلقائي"))
+        self.level_label = QLabel("")
+        self.level_label.setObjectName("SectionTitle")
+        right.addWidget(self.level_label)
         right.addWidget(QLabel("بروفايل الإعدادات"))
         self.profile_box = QComboBox()
         self.profile_box.setMinimumWidth(170)
@@ -310,26 +311,23 @@ class MainWindow(QMainWindow):
         detail_layout.addLayout(right, 0)
         outer.addWidget(detail)
 
-        self.level_note = QLabel("")
-        self.level_note.setObjectName("Muted")
-        outer.addWidget(self.level_note)
+        self.progress = QLabel("")
+        self.progress.setObjectName("Muted")
+        outer.addWidget(self.progress)
 
         actions = QHBoxLayout()
         self.launch_btn = QPushButton("تشغيل اللعبة  (Enter)")
         self.launch_btn.setObjectName("Primary")
         self.launch_btn.clicked.connect(self._launch_current)
+        self.rescan_btn = QPushButton("إعادة فحص الألعاب")
+        self.rescan_btn.clicked.connect(lambda: self._scan(Path(self.engine.settings.library_root)))
         self.add_btn = QPushButton("إضافة لعبة")
         self.add_btn.clicked.connect(self._add_game)
-        self.scan_btn = QPushButton("افحص فولدر الألعاب")
-        self.scan_btn.clicked.connect(self._scan_clicked)
-        self.on_btn = QPushButton("ON")
-        self.on_btn.clicked.connect(self._on_clicked)
-        self.off_btn = QPushButton("OFF")
-        self.off_btn.setObjectName("Danger")
-        self.off_btn.clicked.connect(self._off_clicked)
+        self.folder_btn = QPushButton("مجلد الألعاب")
+        self.folder_btn.clicked.connect(self._pick_folder)
         self.settings_btn = QPushButton("إعدادات")
         self.settings_btn.clicked.connect(self._open_settings)
-        for button in (self.launch_btn, self.add_btn, self.scan_btn, self.on_btn, self.off_btn, self.settings_btn):
+        for button in (self.launch_btn, self.rescan_btn, self.add_btn, self.folder_btn, self.settings_btn):
             actions.addWidget(button)
         outer.addLayout(actions)
 
@@ -342,9 +340,8 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------------------- boot
     def start(self) -> None:
-        """Called by the app once the window is visible."""
-        self._apply_settings()
         self._refresh_hardware_line()
+        self.level_label.setText(self.engine.auto_level())
         self.splash.start()
         self._boot_engine()
 
@@ -364,21 +361,20 @@ class MainWindow(QMainWindow):
         self._reload_profiles()
         self.games = library.load(self.layout_)
         self._refresh_tiles()
-        if self.games:
-            self._start_cover_worker()
-        self._refresh_status()
+
+        root = self.engine.settings.library_root
+        if root and Path(root).is_dir():
+            self._scan(Path(root))
+        elif self.games:
+            self._refresh_tiles()
+        else:
+            QTimer.singleShot(600, self._pick_folder)
 
     def _open_console(self) -> None:
         self.stack.setCurrentIndex(1)
         self.setFocus()
 
     # ------------------------------------------------------------ helpers
-    def _apply_settings(self) -> None:
-        settings = self.engine.settings
-        index = self.level_box.findData(settings.level)
-        self.level_box.setCurrentIndex(max(0, index))
-        self._level_changed()
-
     def _refresh_hardware_line(self) -> None:
         hw = self.engine.hw
         bits = [hw.gpu or "كارت غير معروف", f"رام {hw.ram_gb} GB" if hw.ram_gb else "رام؟"]
@@ -397,47 +393,25 @@ class MainWindow(QMainWindow):
         for profile in profiles.list_profiles(self.layout_):
             self.profile_box.addItem(profile.name, profile.id)
 
-    def _level_changed(self) -> None:
-        level = self.level_box.currentData()
-        self.level_note.setText(LEVEL_HELP.get(level, ""))
-        if hasattr(self, "engine"):
-            self.engine.settings.level = level
-            settings_mod.save(self.layout_, self.engine.settings)
-
     def _refresh_status(self) -> None:
         if self.engine.game_running:
             self.status_pill.setText("اللعبة شغالة")
             self.status_pill.setStyleSheet(f"color:{ACCENT};")
         elif self.engine.session_active:
-            self.status_pill.setText("التحسينات مفعّلة")
+            self.status_pill.setText("بيظبط الجهاز")
             self.status_pill.setStyleSheet(f"color:{WARN};")
         else:
-            self.status_pill.setText("متوقف")
+            self.status_pill.setText("جاهز")
             self.status_pill.setStyleSheet(f"color:{MUTED};")
 
     def _refresh_tiles(self) -> None:
         self.tiles.set_games(self.games)
         if self.games:
-            self._select(self.tiles.current)
+            self._select(min(max(self.tiles.current, 0), len(self.games) - 1))
         else:
             self.game_title.setText("مفيش ألعاب لسه")
-            self.verdict_label.setText("اضغط «إضافة لعبة» واختار ملف اللعبة، أو «افحص فولدر الألعاب».")
+            self.verdict_label.setText("اختار مجلد الألعاب على الهارد، والبرنامج هيجيبهم لوحده بالكفارات.")
             self.launch_btn.setEnabled(False)
-
-    def _start_cover_worker(self) -> None:
-        if self.cover_worker is not None and self.cover_worker.isRunning():
-            return
-        self.cover_worker = CoverWorker(self.games)
-        self.cover_worker.found.connect(self._cover_found)
-        self.cover_worker.finished.connect(self._save_library)
-        self.cover_worker.start()
-
-    def _cover_found(self, index: int, path: str) -> None:
-        if 0 <= index < len(self.tiles.tiles):
-            self.tiles.tiles[index].reload_cover()
-
-    def _save_library(self) -> None:
-        library.save(self.layout_, self.games, self.engine.settings.library_root)
 
     # ------------------------------------------------------------ actions
     def _select(self, index: int) -> None:
@@ -449,6 +423,7 @@ class MainWindow(QMainWindow):
         self.game_title.setText(game.name)
         self.launch_btn.setEnabled(True)
         _info, verd = self.engine.analyse(game)
+        game.verdict = verd.level
         colour = {verdict_mod.GOOD: OK, verdict_mod.MARGINAL: WARN,
                   verdict_mod.HARD: WARN, verdict_mod.NO: BAD}.get(verd.level, MUTED)
         text = f"<span style='color:{colour}; font-weight:700; font-size:15px;'>{verdict_mod.LEVEL_TEXT[verd.level]}</span>"
@@ -468,6 +443,35 @@ class MainWindow(QMainWindow):
             return
         self._select((self.current_index + delta) % len(self.games))
 
+    def _pick_folder(self) -> None:
+        start = self.engine.settings.library_root or str(self.layout_.root)
+        folder = QFileDialog.getExistingDirectory(self, "اختار مجلد الألعاب على الهارد", start)
+        if not folder:
+            if not self.games:
+                self.progress.setText("مفيش مجلد ألعاب مختار - اضغط «مجلد الألعاب».")
+            return
+        self.engine.settings.library_root = folder
+        settings_mod.save(self.layout_, self.engine.settings)
+        self._scan(Path(folder))
+
+    def _scan(self, root: Path) -> None:
+        if self.scanner is not None and self.scanner.isRunning():
+            return
+        if not root or not Path(root).is_dir():
+            return
+        self.progress.setText("بفحص الهارد عن الألعاب...")
+        self.scanner = ScanWorker(self.engine, Path(root), self.games)
+        self.scanner.progress.connect(self.progress.setText)
+        self.scanner.finished_games.connect(self._scan_done)
+        self.scanner.start()
+
+    def _scan_done(self, games: list[library.Game]) -> None:
+        self.games = games
+        self._refresh_tiles()
+        self.progress.setText(f"لقيت {len(games)} لعبة على الهارد.")
+        if games:
+            self._log(f"{len(games)} لعبة جاهزة.")
+
     def _add_game(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self, "اختار ملف اللعبة", self.engine.settings.library_root or str(self.layout_.root),
@@ -478,65 +482,53 @@ class MainWindow(QMainWindow):
         exe = Path(path)
         folder = exe.parent
         game = library.Game(
-            id=library.game_id(exe),
-            name=folder.name or exe.stem,
-            exe=str(exe),
-            folder=str(folder),
+            id=library.game_id(exe), name=folder.name or exe.stem,
+            exe=str(exe), folder=str(folder),
         )
-        info, verd = self.engine.analyse(game)
+        _info, verd = self.engine.analyse(game)
+        game.verdict = verd.level
         cover = covers.find_cover(folder)
         if cover:
             game.cover = str(cover)
         existing = {g.id: index for index, g in enumerate(self.games)}
         if game.id in existing:
             self.games[existing[game.id]] = game
-            self._log(f"{game.name} موجودة بالفعل، حدّثت بياناتها.")
         else:
             self.games.append(game)
-            self._log(f"اتضافت {game.name} - {verdict_mod.LEVEL_TEXT[verd.level]}")
         self._save_library()
         self._refresh_tiles()
         self._select(len(self.games) - 1)
 
-    def _scan_clicked(self) -> None:
-        start = self.engine.settings.library_root or str(self.layout_.root)
-        folder = QFileDialog.getExistingDirectory(self, "اختار فولدر الألعاب", start)
-        if not folder:
-            return
-        self._log(f"بفحص {folder} ...")
-        fresh = library.scan(Path(folder))
-        self.games = library.merge(self.games, fresh)
-        self.engine.settings.library_root = folder
-        settings_mod.save(self.layout_, self.engine.settings)
-        self._save_library()
-        self._refresh_tiles()
-        self._log(f"لقيت {len(fresh)} لعبة في {folder}")
-        self._start_cover_worker()
+    def _save_library(self) -> None:
+        library.save(self.layout_, self.games, self.engine.settings.library_root)
 
-    def _on_clicked(self) -> None:
-        report = self.engine.prepare(self.level_box.currentData())
-        for line in report.lines():
-            self._log(line)
-        self._refresh_status()
-
-    def _off_clicked(self) -> None:
-        if self.engine.game_running:
-            answer = QMessageBox.question(
-                self, "اللعبة شغالة",
-                "لو رجّعت الإعدادات دلوقتي ممكن اللعبة تقف. أكمل؟",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                return
-        report = self.engine.shutdown()
-        for line in report.lines():
-            self._log(line)
-        self._refresh_status()
+    def _ask_save_conflict(self, game: library.Game) -> str:
+        try:
+            plan = saves.plan(self.layout_, game.id, game.name, Path(game.folder))
+        except Exception:
+            return ""
+        if not plan.conflicts:
+            return ""
+        names = "، ".join(entry.machine_path.name for entry in plan.conflicts)
+        box = QMessageBox(self)
+        box.setWindowTitle("تعارض في ملفات الحفظ")
+        box.setText(
+            f"الجهاز ده فيه ملفات حفظ لـ {names}، وفولدر اللعبة فيه ملفات حفظ كمان.\n"
+            "مش هلمس أي حاجة غير لما تختار."
+        )
+        machine_btn = box.addButton("استخدم حفظ الجهاز (هيتنسخ لفولدر اللعبة)", QMessageBox.AcceptRole)
+        drive_btn = box.addButton("استخدم حفظ فولدر اللعبة", QMessageBox.AcceptRole)
+        box.addButton("سيبها زي ما هي", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is machine_btn:
+            return "machine"
+        if box.clickedButton() is drive_btn:
+            return "drive"
+        return ""
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self.engine, self)
         if dialog.exec() == QDialog.Accepted:
-            self._apply_settings()
             self._log("الإعدادات اتحفظت.")
 
     def _show_hardware(self) -> None:
@@ -554,45 +546,19 @@ class MainWindow(QMainWindow):
             self._log("في لعبة شغالة بالفعل.")
             return
         game = self.games[index]
-        level = self.level_box.currentData()
         profile_id = self.profile_box.currentData() or ""
-        save_choice = self._ask_save_conflict(game)
         game.profile = profile_id
         self._save_library()
+        save_choice = self._ask_save_conflict(game)
         sound.play(self.layout_.cache, self.engine.settings.sound)
-        self._log(f"بشغّل {game.name} بمستوى {level} ...")
+        self._log(f"بشغّل {game.name} ...")
         self.launch_btn.setEnabled(False)
-        self.worker = LaunchWorker(self.engine, game, level, profile_id, save_choice)
+        self.worker = LaunchWorker(self.engine, game, profile_id, save_choice)
         self.worker.line.connect(self._log)
         self.worker.done.connect(self._launch_done)
         self.worker.closed.connect(self._game_closed)
         self.worker.start()
         QTimer.singleShot(300, self._refresh_status)
-
-    def _ask_save_conflict(self, game: library.Game) -> str:
-        """If the PC and the drive both have saves, he decides. Nothing is merged."""
-        try:
-            plan = saves.plan(self.layout_, game.id, game.name)
-        except Exception:
-            return ""
-        if not plan.conflicts:
-            return ""
-        names = "، ".join(entry.machine_path.name for entry in plan.conflicts)
-        box = QMessageBox(self)
-        box.setWindowTitle("تعارض في ملفات الحفظ")
-        box.setText(
-            f"الجهاز ده فيه ملفات حفظ لـ {names}، والهارد فيه ملفات حفظ كمان.\n"
-            "مش هلمس أي حاجة غير لما تختار."
-        )
-        machine_btn = box.addButton("استخدم حفظ الجهاز (هيتنسخ للهارد)", QMessageBox.AcceptRole)
-        drive_btn = box.addButton("استخدم حفظ الهارد", QMessageBox.AcceptRole)
-        box.addButton("سيبها زي ما هي", QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is machine_btn:
-            return "machine"
-        if box.clickedButton() is drive_btn:
-            return "drive"
-        return ""
 
     def _launch_done(self, report: Report) -> None:
         for line in report.lines():
@@ -615,12 +581,10 @@ class MainWindow(QMainWindow):
             self._move(1)
         elif key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
             self._launch_current()
-        elif key in (Qt.Key_Insert, Qt.Key_Plus):
-            self._add_game()
+        elif key == Qt.Key_F5:
+            self._scan(Path(self.engine.settings.library_root or self.layout_.root))
         elif key == Qt.Key_S:
             self._open_settings()
-        elif key == Qt.Key_F5:
-            self._scan_clicked()
         elif key == Qt.Key_Escape:
             self.close()
         else:
@@ -629,7 +593,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.engine.session_active:
             answer = QMessageBox.question(
-                self, "في تحسينات مفعّلة",
+                self, "في تغييرات مفعّلة",
                 "لسه في تغييرات مفعّلة، هرجّعها قبل ما أقفل. أكمل؟",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
             )

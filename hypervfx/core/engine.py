@@ -195,10 +195,22 @@ class Engine:
         return info, verdict.build_verdict(self.hw, info, Path(game.folder))
 
     # -- launch -------------------------------------------------------------
-    def launch(self, game: library.Game, level: str = "NORMAL",
+    def auto_level(self) -> str:
+        """No switch for him to press: the hardware decides the level."""
+        if self.hw.gpu_integrated or (0 < self.hw.vram_gb < 2):
+            return "VERY HIGH"
+        if self.hw.ram_gb and self.hw.ram_gb < 8:
+            return "NORMAL"
+        return "NORMAL" if (0 < self.hw.vram_gb < 4) else "LOW"
+
+    def restore_saves(self) -> tuple[list[str], list[str]]:
+        return saves.restore_saves(self.layout)
+
+    def launch(self, game: library.Game, level: str = "",
                profile_id: str = "", wait: bool = True,
                on_line=None, on_exit=None, save_choice: str = "") -> Report:
         report = Report()
+        level = level or self.auto_level()
         info, verd = self.analyse(game)
         self.log(f"تشغيل {game.name} - {verd.headline}")
 
@@ -251,8 +263,8 @@ class Engine:
             else:
                 report.add("مكتبات التشغيل", True, "كل المكتبات اللي اللعبة بتطلبها موجودة على الجهاز")
 
-        # 3) portable saves: the game writes to the drive, the PC gets its folders back on OFF
-        save_plan = saves.plan(self.layout, game.id, game.name)
+        # 3) portable saves: the store lives inside the game folder on the drive
+        save_plan = saves.plan(self.layout, game.id, game.name, game_dir)
         if save_plan.entries:
             done, problems = saves.apply(
                 self.layout, save_plan.entries, journal, backup_dir, choice=save_choice
