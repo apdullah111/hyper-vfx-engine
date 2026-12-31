@@ -44,20 +44,26 @@ jobs:
       - name: Smoke test the built exe
         shell: pwsh
         run: |
-          $exe = "dist/HYPER-VFX-ENGINE.exe"
-          if (-not (Test-Path $exe)) { throw "exe missing" }
+          # The exe is a windowed (GUI subsystem) build, so PowerShell will not wait
+          # for it with & and $LASTEXITCODE stays empty. Start-Process -Wait does.
+          $exe = (Resolve-Path "dist/HYPER-VFX-ENGINE.exe").Path
           Write-Host ("size: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
-          & $exe --selftest
-          if ($LASTEXITCODE -ne 0) { throw "selftest exit $LASTEXITCODE" }
-          & $exe --detect | Out-File -Encoding utf8 detect.json
+          $selfTest = Start-Process -FilePath $exe -ArgumentList '--selftest' -Wait -PassThru -NoNewWindow
+          if ($selfTest.ExitCode -ne 0) { throw "selftest exit $($selfTest.ExitCode)" }
+          $detect = Start-Process -FilePath $exe -ArgumentList '--detect' -Wait -PassThru -NoNewWindow -RedirectStandardOutput 'detect.json'
+          if ($detect.ExitCode -ne 0) { throw "detect exit $($detect.ExitCode)" }
           Get-Content detect.json
 
       - name: Render the real window on Windows
         shell: pwsh
         run: |
-          & "dist/HYPER-VFX-ENGINE.exe" --screenshot "ui-check.png" --demo
-          if (-not (Test-Path "ui-check.png")) { throw "no screenshot produced" }
-          & "dist/HYPER-VFX-ENGINE.exe" --screenshot "ui-splash.png" --splash
+          $exe = (Resolve-Path "dist/HYPER-VFX-ENGINE.exe").Path
+          $shot = Start-Process -FilePath $exe -ArgumentList '--screenshot','ui-check.png','--demo' -Wait -PassThru -NoNewWindow
+          if ($shot.ExitCode -ne 0) { throw "console screenshot exit $($shot.ExitCode)" }
+          if (-not (Test-Path "ui-check.png")) { throw "no console screenshot produced" }
+          $splash = Start-Process -FilePath $exe -ArgumentList '--screenshot','ui-splash.png','--splash' -Wait -PassThru -NoNewWindow
+          if ($splash.ExitCode -ne 0) { throw "splash screenshot exit $($splash.ExitCode)" }
+          Get-ChildItem *.png | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Upload exe
         uses: actions/upload-artifact@v4
