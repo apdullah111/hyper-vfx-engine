@@ -5,7 +5,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .winapi import DRYRUN, IS_WINDOWS
+from .winapi import IS_WINDOWS, dryrun
 
 HIGH_PRIORITY_CLASS = 0x00000080
 ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
@@ -14,7 +14,7 @@ PROCESS_SET_INFORMATION = 0x0200
 
 def raise_priority(pid: int, high: bool = True) -> tuple[bool, str]:
     """Raise one process's priority. Dies with the process; nothing persists."""
-    if DRYRUN or not IS_WINDOWS:
+    if dryrun() or not IS_WINDOWS:
         return True, "[اختبار] كان هيرفع أولوية العملية"
     try:
         import ctypes

@@ -56,7 +56,12 @@ def _analyse(exe: str) -> int:
 
 
 def _selftest() -> int:
-    """Dry-run one whole session on a scratch folder: ON, launch-less OFF, repair."""
+    """Dry-run one whole session on a scratch folder: ON, launch-less OFF, repair.
+
+    It sets HYPERVFX_DRYRUN=1 first, so on a real Windows machine this test never
+    touches the power plan, the memory list or any file outside its temp folder.
+    """
+    os.environ["HYPERVFX_DRYRUN"] = "1"
     from .core.journal import Journal
     from .core import undo
 
@@ -201,6 +206,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
     parser = argparse.ArgumentParser(
         prog="HYPER-VFX // ENGINE",

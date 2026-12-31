@@ -14,7 +14,18 @@ import sys
 from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
-DRYRUN = (not IS_WINDOWS) or os.environ.get("HYPERVFX_DRYRUN") == "1"
+
+
+def dryrun() -> bool:
+    """True when nothing may touch the real machine.
+
+    Off by default on Windows, always on elsewhere, and forced on by
+    HYPERVFX_DRYRUN=1 - which is how --selftest runs a whole session safely.
+    """
+    return (not IS_WINDOWS) or os.environ.get("HYPERVFX_DRYRUN") == "1"
+
+
+DRYRUN = dryrun()
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -30,7 +41,7 @@ def is_admin() -> bool:
 
 def run(cmd: list[str], timeout: int = 60) -> tuple[int, str]:
     """Run a command without a console window; return (returncode, output)."""
-    if DRYRUN:
+    if dryrun():
         return 0, f"[dry-run] {' '.join(cmd)}"
     try:
         flags = CREATE_NO_WINDOW if IS_WINDOWS else 0
@@ -51,7 +62,7 @@ def run(cmd: list[str], timeout: int = 60) -> tuple[int, str]:
 
 def powershell_json(script: str, timeout: int = 60):
     """Run PowerShell that ends in ConvertTo-Json and parse the result."""
-    if DRYRUN:
+    if dryrun():
         return None
     rc, out = run(
         [

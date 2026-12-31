@@ -20,7 +20,7 @@ from .hardware import Hardware, detect
 from .journal import Journal
 from .paths import Layout
 from .pe import PEInfo, PEParseError, read as read_pe
-from .winapi import DRYRUN, IS_WINDOWS, is_admin
+from .winapi import IS_WINDOWS, dryrun, is_admin
 
 
 @dataclass
@@ -305,7 +305,7 @@ class Engine:
 
 def free_standby_memory() -> tuple[bool, str]:
     """Ask Windows to drop the standby list. Needs admin; never fatal."""
-    if DRYRUN or not IS_WINDOWS:
+    if dryrun() or not IS_WINDOWS:
         return True, "[اختبار] كان هيفضّي قائمة الـ standby"
     if not is_admin():
         return False, "تفريغ الرام محتاج تشغيل كمسؤول - اتخطّى"

@@ -13,7 +13,7 @@ import re
 import struct
 from dataclasses import dataclass, field, asdict
 
-from .winapi import IS_WINDOWS, DRYRUN, drive_kind, total_ram_gb
+from .winapi import IS_WINDOWS, dryrun, drive_kind, total_ram_gb
 
 INTEGRATED_MARKERS = (
     "intel(r) hd",
@@ -194,7 +194,7 @@ def detect(root: str | None = None) -> Hardware:
     hw.os_name = f"{platform.system()} {platform.release()}"
     hw.drive_kind = drive_kind(root) if root else "unknown"
 
-    if IS_WINDOWS and not DRYRUN:
+    if IS_WINDOWS and not dryrun():
         hw.cpu, hw.cores, hw.threads = _read_cpu_windows()
         hw.ram_gb = total_ram_gb()
         gpus = _read_gpus_windows()

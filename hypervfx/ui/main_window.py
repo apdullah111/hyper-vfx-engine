@@ -211,8 +211,9 @@ class MainWindow(QMainWindow):
         self._build()
 
         self.pad = GamepadWatcher(self)
-        self.pad.left.connect(lambda: self._move(-1))
-        self.pad.right.connect(lambda: self._move(1))
+        # The strip is right-to-left, so "right" walks back toward the first tile.
+        self.pad.left.connect(lambda: self._move(1))
+        self.pad.right.connect(lambda: self._move(-1))
         self.pad.accept.connect(self._launch_current)
         self.pad.back.connect(self._off_clicked)
         self.pad.menu.connect(self._open_settings)
@@ -558,9 +559,9 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         if key in (Qt.Key_Right, Qt.Key_D):
-            self._move(1)
-        elif key in (Qt.Key_Left, Qt.Key_A):
             self._move(-1)
+        elif key in (Qt.Key_Left, Qt.Key_A):
+            self._move(1)
         elif key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
             self._launch_current()
         elif key in (Qt.Key_Insert, Qt.Key_Plus):

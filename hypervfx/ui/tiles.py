@@ -20,8 +20,8 @@ from PySide6.QtWidgets import QHBoxLayout, QScrollArea, QSizePolicy, QWidget
 from ..core.library import Game
 from .theme import ACCENT, ACCENT_ALT, CARD
 
-TILE_W = 196
-TILE_H = 276
+TILE_W = 206
+TILE_H = 286
 
 PALETTE = (
     ("#0f2027", "#2c5364"),
@@ -31,6 +31,31 @@ PALETTE = (
     ("#3a1c1c", "#8c3b3b"),
     ("#241b3a", "#5c3d8f"),
 )
+
+
+def wrap_lines(metrics, text: str, width: int, max_lines: int = 2) -> list[str]:
+    """Break a title into at most `max_lines` lines, eliding only if it still overflows."""
+    words = (text or "").split()
+    if not words:
+        return [""]
+    lines: list[str] = []
+    current = ""
+    index = 0
+    while index < len(words) and len(lines) < max_lines:
+        word = words[index]
+        candidate = f"{current} {word}".strip()
+        if metrics.horizontalAdvance(candidate) <= width or not current:
+            current = candidate
+            index += 1
+        else:
+            lines.append(current)
+            current = ""
+    if current and len(lines) < max_lines:
+        lines.append(current)
+    if index < len(words):
+        # Something did not fit: elide the last visible line rather than cut a word.
+        lines[-1] = metrics.elidedText(lines[-1] + " " + " ".join(words[index:]), Qt.ElideRight, width)
+    return lines[:max_lines]
 
 
 def _colours(name: str) -> tuple[str, str]:
@@ -116,12 +141,20 @@ class GameTile(QWidget):
         painter.restore()
 
         painter.setPen(QColor(232, 238, 252))
-        name_font = QFont("Segoe UI", 11, QFont.DemiBold)
+        name_font = QFont("Segoe UI", 10, QFont.DemiBold)
         painter.setFont(name_font)
-        text_rect = QRectF(rect.left() + 12, rect.bottom() - 46, rect.width() - 24, 34)
         metrics = painter.fontMetrics()
-        text = metrics.elidedText(self.game.name, Qt.ElideRight, int(text_rect.width()))
-        painter.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter, text)
+        caption_width = rect.width() - 24
+        lines = wrap_lines(metrics, self.game.name, int(caption_width), max_lines=2)
+        line_height = metrics.height()
+        block_height = line_height * len(lines)
+        caption_top = rect.bottom() - 26 - block_height
+        for position, line in enumerate(lines):
+            painter.drawText(
+                QRectF(rect.left() + 12, caption_top + position * line_height, caption_width, line_height),
+                Qt.AlignRight | Qt.AlignVCenter,
+                line,
+            )
 
         if self.game.directx:
             painter.setPen(QColor(139, 154, 181))
@@ -158,12 +191,11 @@ class TileRow(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QScrollArea.NoFrame)
         self._container = QWidget()
-        self._container.setLayoutDirection(Qt.LeftToRight)
-        self.setLayoutDirection(Qt.LeftToRight)
+        self._container.setLayoutDirection(Qt.RightToLeft)
         self._layout = QHBoxLayout(self._container)
         self._layout.setContentsMargins(4, 6, 4, 6)
         self._layout.setSpacing(16)
-        self._layout.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._layout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.setWidget(self._container)
         self.tiles: list[GameTile] = []
         self.current = -1

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .winapi import DRYRUN, IS_WINDOWS, powershell_json, run
+from .winapi import IS_WINDOWS, dryrun, powershell_json, run
 
 HIGH_PERFORMANCE = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 ULTIMATE_PERFORMANCE = "e9a42b02-d5df-448d-aa00-03f14749eb61"
@@ -15,7 +15,7 @@ _GUID = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 
 def list_plans() -> dict[str, str]:
     """GUID -> plan name, straight from powercfg."""
-    if DRYRUN:
+    if dryrun():
         return {HIGH_PERFORMANCE: "High performance", BALANCED: "Balanced"}
     rc, out = run(["powercfg", "/list"])
     if rc != 0:
@@ -32,7 +32,7 @@ def list_plans() -> dict[str, str]:
 
 
 def get_active_plan() -> str | None:
-    if DRYRUN:
+    if dryrun():
         return BALANCED
     rc, out = run(["powercfg", "/getactivescheme"])
     if rc != 0:
@@ -44,7 +44,7 @@ def get_active_plan() -> str | None:
 def set_plan(guid: str) -> tuple[bool, str]:
     if not guid:
         return False, "مفيش GUID لخطة الطاقة"
-    if DRYRUN:
+    if dryrun():
         return True, f"[اختبار] كان هيحوّل خطة الطاقة لـ {guid[:8]}"
     rc, out = run(["powercfg", "/setactive", guid])
     if rc == 0:
@@ -64,7 +64,7 @@ def choose_plan() -> tuple[str, str]:
 
 # -- optional pagefile (off by default, needs admin, needs a restart) -------
 def add_pagefile(device: str, initial_mb: int = 4096, maximum_mb: int = 8192) -> tuple[bool, str]:
-    if DRYRUN:
+    if dryrun():
         return True, f"[اختبار] كان هيضيف pagefile على {device}"
     script = (
         "New-CimInstance -ClassName Win32_PageFileSetting -Property @{"
@@ -77,7 +77,7 @@ def add_pagefile(device: str, initial_mb: int = 4096, maximum_mb: int = 8192) ->
 
 
 def remove_pagefile(device: str) -> tuple[bool, str]:
-    if DRYRUN:
+    if dryrun():
         return True, f"[اختبار] كان هيشيل pagefile من {device}"
     script = (
         "Get-CimInstance Win32_PageFileSetting | "
