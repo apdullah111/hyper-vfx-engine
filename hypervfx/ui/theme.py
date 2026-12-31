@@ -1,7 +1,9 @@
 """Dark gaming theme for the whole app."""
 from __future__ import annotations
 
-from PySide6.QtGui import QColor, QFont, QPalette
+from pathlib import Path
+
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
 ACCENT = "#00e5ff"
@@ -15,11 +17,32 @@ OK = "#22d3a7"
 WARN = "#f5b642"
 BAD = "#ff5470"
 
+FONT_DIR = Path(__file__).resolve().parents[1] / "assets" / "fonts"
+FAMILY = "Cairo"
+
+
+def load_fonts() -> list[str]:
+    """Register the bundled Arabic font.
+
+    Windows installs vary: an English-only image can have no Arabic glyphs in its
+    UI font, and the text then renders as empty boxes. Shipping the font removes
+    that from the equation entirely.
+    """
+    families: list[str] = []
+    if not FONT_DIR.is_dir():
+        return families
+    for path in sorted(FONT_DIR.glob("*.ttf")):
+        font_id = QFontDatabase.addApplicationFont(str(path))
+        if font_id >= 0:
+            families.extend(QFontDatabase.applicationFontFamilies(font_id))
+    return families
+
+
 QSS = f"""
 QWidget {{
     background-color: {BG};
     color: {TEXT};
-    font-family: "Segoe UI", "Noto Sans Arabic", "DejaVu Sans", sans-serif;
+    font-family: __FAMILY__, "Cairo", "Segoe UI", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }}
 QLabel#Title {{
@@ -108,6 +131,10 @@ QToolTip {{ background-color: {CARD}; color: {TEXT}; border: 1px solid {ACCENT};
 
 
 def apply(app: QApplication) -> None:
+    global FAMILY
+    families = load_fonts()
+    if families:
+        FAMILY = families[0]
     app.setStyle("Fusion")
     palette = QPalette()
     palette.setColor(QPalette.Window, QColor(BG))
@@ -119,6 +146,5 @@ def apply(app: QApplication) -> None:
     palette.setColor(QPalette.Highlight, QColor(ACCENT))
     palette.setColor(QPalette.HighlightedText, QColor("#04121a"))
     app.setPalette(palette)
-    app.setStyleSheet(QSS)
-    font = QFont("Segoe UI", 10)
-    app.setFont(font)
+    app.setStyleSheet(QSS.replace("__FAMILY__", FAMILY))
+    app.setFont(QFont(FAMILY, 10))
