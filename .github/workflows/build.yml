@@ -1,0 +1,86 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Stage DXVK wrappers (optional)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch-wrappers.ps1
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      - name: Engine self-test (dry run, no system changes)
+        run: python -m hypervfx --selftest
+
+      - name: Build single exe
+        run: pyinstaller --noconfirm hypervfx.spec
+
+      - name: Smoke test the built exe
+        shell: pwsh
+        run: |
+          $exe = "dist/HYPER-VFX-ENGINE.exe"
+          if (-not (Test-Path $exe)) { throw "exe missing" }
+          Write-Host ("size: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
+          & $exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest exit $LASTEXITCODE" }
+          & $exe --detect | Out-File -Encoding utf8 detect.json
+          Get-Content detect.json
+
+      - name: Render the real window on Windows
+        shell: pwsh
+        run: |
+          & "dist/HYPER-VFX-ENGINE.exe" --screenshot "ui-check.png" --demo
+          if (-not (Test-Path "ui-check.png")) { throw "no screenshot produced" }
+          & "dist/HYPER-VFX-ENGINE.exe" --screenshot "ui-splash.png" --splash
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: HYPER-VFX-ENGINE-windows-x64
+          path: dist/HYPER-VFX-ENGINE.exe
+          if-no-files-found: error
+
+      - name: Upload build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-evidence
+          path: |
+            ui-check.png
+            ui-splash.png
+            detect.json
+
+      - name: Publish release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/HYPER-VFX-ENGINE.exe
+          body: |
+            HYPER-VFX // ENGINE - portable Windows build.
+            One file. Run it from the external drive. No install.
+            Everything it creates (cache, backups, profiles, wrappers, logs) stays next to the exe.

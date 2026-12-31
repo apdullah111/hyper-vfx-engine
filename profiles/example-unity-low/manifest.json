@@ -1,0 +1,11 @@
+{
+  "name": "مثال: Unity إعدادات منخفضة",
+  "engine": "Unity",
+  "notes": "ده مثال بس. عدّل المسارات على لعبتك، أو امسحه.",
+  "files": [
+    {
+      "source": "quality.txt",
+      "target": "%GAMEDIR%/quality.txt"
+    }
+  ]
+}

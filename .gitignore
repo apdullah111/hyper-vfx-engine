@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec.bak
+ui-check.png
+detect.json
+.pytest_cache/
+hypervfx/assets/wrappers/dxvk/x64/*.dll
+hypervfx/assets/wrappers/dxvk/x86/*.dll
