@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import cache, library, power, process, profiles, settings as settings_mod, undo, verdict, wrappers
+from . import cache, library, power, process, profiles, runtimes, settings as settings_mod, undo, verdict, wrappers
 from .hardware import Hardware, detect
 from .journal import Journal
 from .paths import Layout
@@ -224,7 +224,19 @@ class Engine:
         else:
             report.add("حقن الـ wrapper", True, "اتخطّى - المستوى LOW أو الملف غير مقروء")
 
-        # 2) config profile
+        # 2) portable runtime repair - the step that turns "refuses to start" into "starts"
+        if info is not None:
+            missing = runtimes.resolve_missing(game_dir, info)
+            if missing:
+                repair = runtimes.repair(self.layout, game_dir, missing, info.arch, journal, backup_dir)
+                report.add("مكتبات التشغيل", repair.ok, repair.summary())
+                for note in repair.notes:
+                    report.add("ملاحظة", True, note)
+                self.log(f"مكتبات التشغيل: {repair.summary()}")
+            else:
+                report.add("مكتبات التشغيل", True, "كل المكتبات اللي اللعبة بتطلبها موجودة على الجهاز")
+
+        # 3) config profile
         if profile_id:
             profile = next((p for p in profiles.list_profiles(self.layout) if p.id == profile_id), None)
             if profile:
@@ -233,7 +245,7 @@ class Engine:
             else:
                 report.add("بروفايل الإعدادات", False, f"مفيش بروفايل بالاسم {profile_id}")
 
-        # 3) launch with the session environment
+        # 4) launch with the session environment
         env, cache_dir = cache.session_env(self.layout, journal.session.id)
         try:
             proc = process.spawn(Path(game.exe), env=env)

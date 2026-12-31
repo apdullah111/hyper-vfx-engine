@@ -7,6 +7,7 @@ labelled as a test environment.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import re
@@ -86,6 +87,8 @@ def _reg_value(root, path: str, name: str):
     try:
         import winreg
 
+        if isinstance(root, str):
+            root = getattr(winreg, root)  # "HKEY_LOCAL_MACHINE" -> winreg.HKEY_LOCAL_MACHINE
         with winreg.OpenKey(root, path) as key:
             value, _kind = winreg.QueryValueEx(key, name)
             return value
@@ -93,21 +96,41 @@ def _reg_value(root, path: str, name: str):
         return None
 
 
-def _read_cpu_windows() -> tuple[str, int, int]:
-    name = _reg_value(
-        "HKEY_LOCAL_MACHINE", r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString"
-    )
-    cpu = re.sub(r"\s+", " ", str(name)).strip() if name else platform.processor() or "Unknown CPU"
-    cores = threads = 0
-    try:
-        import ctypes
+class _SYSTEM_INFO(ctypes.Structure):
+    _fields_ = [
+        ("wProcessorArchitecture", ctypes.c_ushort),
+        ("wReserved", ctypes.c_ushort),
+        ("dwPageSize", ctypes.c_ulong),
+        ("lpMinimumApplicationAddress", ctypes.c_void_p),
+        ("lpMaximumApplicationAddress", ctypes.c_void_p),
+        ("dwActiveProcessorMask", ctypes.c_size_t),
+        ("dwNumberOfProcessors", ctypes.c_ulong),
+        ("dwProcessorType", ctypes.c_ulong),
+        ("dwAllocationGranularity", ctypes.c_ulong),
+        ("wProcessorLevel", ctypes.c_ushort),
+        ("wProcessorRevision", ctypes.c_ushort),
+    ]
 
-        info = (ctypes.c_ulong * 64)()
+
+def _read_cpu_windows() -> tuple[str, int, int]:
+    key = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+    name = _reg_value("HKEY_LOCAL_MACHINE", key, "ProcessorNameString")
+    cpu = re.sub(r"\s+", " ", str(name)).strip() if name else (platform.processor() or "Unknown CPU")
+    threads = 0
+    try:
+        info = _SYSTEM_INFO()
         ctypes.windll.kernel32.GetSystemInfo(ctypes.byref(info))
-        threads = int(info[5]) if info[5] else (os.cpu_count() or 0)
+        threads = int(info.dwNumberOfProcessors)
     except Exception:
+        threads = 0
+    if not threads:
         threads = os.cpu_count() or 0
-    cores = max(1, threads // 2) if threads else 0
+    cores = 0
+    reported = _reg_value("HKEY_LOCAL_MACHINE", key, "NumberOfCores")
+    if isinstance(reported, int) and 0 < reported <= max(threads, 1):
+        cores = reported
+    if not cores:
+        cores = max(1, threads // 2) if threads else 0
     return cpu, cores, threads
 
 
@@ -149,6 +172,35 @@ def _read_gpus_windows() -> list[dict]:
                 )
     except Exception:
         pass
+    return gpus
+
+
+def _read_gpus_cim() -> list[dict]:
+    """Second chance at the adapter list: the CIM query works when the class key does not."""
+    from .winapi import powershell_json
+
+    payload = powershell_json(
+        "Get-CimInstance Win32_VideoController | "
+        "Select-Object Name,AdapterRAM,DriverVersion,VideoProcessor | ConvertTo-Json -Compress",
+        timeout=25,
+    )
+    if not payload:
+        return []
+    if isinstance(payload, dict):
+        payload = [payload]
+    gpus = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("Name") or "").strip()
+        if not name:
+            continue
+        try:
+            vram = int(item.get("AdapterRAM") or 0)
+        except (TypeError, ValueError):
+            vram = 0
+        gpus.append({"name": name, "vram_bytes": max(0, vram),
+                     "driver": str(item.get("DriverVersion") or "")})
     return gpus
 
 
@@ -198,6 +250,8 @@ def detect(root: str | None = None) -> Hardware:
         hw.cpu, hw.cores, hw.threads = _read_cpu_windows()
         hw.ram_gb = total_ram_gb()
         gpus = _read_gpus_windows()
+        if not gpus:
+            gpus = _read_gpus_cim()
         primary = _pick_primary(gpus)
         hw.gpu = primary["name"]
         hw.gpu_driver = primary["driver"]
@@ -207,6 +261,8 @@ def detect(root: str | None = None) -> Hardware:
             # Windows reports shared system memory for integrated adapters.
             hw.vram_shared = hw.gpu_integrated
         hw.vulkan = _vulkan_present()
+        if not hw.gpu:
+            hw.notes.append("مقدرتش أقرا كارت الشاشة من الويندوز.")
         if len(gpus) > 1:
             names = ", ".join(g["name"] for g in gpus[:3])
             hw.notes.append(f"أكتر من كارت شاشة على الجهاز: {names}")

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..core import cache, covers, library, profiles, settings as settings_mod
+from ..core import cache, covers, library, profiles, runtimes, settings as settings_mod
 from ..core import verdict as verdict_mod
 from ..core.engine import Engine, Report
 from ..core.winapi import open_in_explorer
@@ -113,6 +113,13 @@ class SettingsDialog(QDialog):
 
         self.usage = QLabel()
         layout.addWidget(self.usage)
+
+        layout.addWidget(QLabel("مكتبات التشغيل المحفوظة على الهارد"))
+        self.runtime_label = QLabel()
+        layout.addWidget(self.runtime_label)
+        collect = QPushButton("اجمع مكتبات التشغيل من الجهاز ده")
+        collect.clicked.connect(self._collect_runtimes)
+        layout.addWidget(collect)
         clear = QPushButton("امسح الكاش دلوقتي")
         clear.clicked.connect(self._clear)
         layout.addWidget(clear)
@@ -134,6 +141,21 @@ class SettingsDialog(QDialog):
     def _refresh_usage(self) -> None:
         used = cache.size_bytes(self.engine.layout.cache)
         self.usage.setText(f"الكاش المستخدم دلوقتي: {cache.human(used)}")
+        counts = runtimes.inventory(self.engine.layout)
+        if counts:
+            self.runtime_label.setText(
+                " · ".join(f"{arch}: {count} ملف" for arch, count in counts.items())
+            )
+        else:
+            self.runtime_label.setText("فاضية - اضغط الزرار اللي تحت مرة واحدة على جهاز فيه الألعاب شغالة")
+
+    def _collect_runtimes(self) -> None:
+        collected, missing = runtimes.collect_from_host(self.engine.layout)
+        self._refresh_usage()
+        message = f"اتجمع {len(collected)} ملف على الهارد."
+        if missing:
+            message += "\nمش موجود على الجهاز ده: " + ", ".join(missing[:8])
+        QMessageBox.information(self, "مكتبات التشغيل", message)
 
     def _clear(self) -> None:
         removed = cache.cleanup_all(self.engine.layout)
