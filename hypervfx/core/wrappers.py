@@ -162,7 +162,7 @@ def inject(layout: Layout, game_dir: Path, decision: Decision, journal: Journal,
 
 
 def write_dxvk_conf(game_dir: Path, cache_dir: Path, journal: Journal,
-                    backup_dir: Path) -> str | None:
+                    backup_dir: Path, frame_cap: int = 0) -> str | None:
     """Point DXVK's own state cache at the drive instead of the system drive."""
     target = game_dir / "dxvk.conf"
     existed = target.exists()
@@ -177,8 +177,16 @@ def write_dxvk_conf(game_dir: Path, cache_dir: Path, journal: Journal,
         lines = []
         if existed and backup_path:
             lines.append(backup_path.read_text(encoding="utf-8", errors="ignore"))
-        lines.append(f"# HYPER-VFX // ENGINE - added for this session\ndxvk.stateCache = True\n")
-        lines.append(f'dxvk.logPath = "{cache_dir}"\n')
+        lines.append("# HYPER-VFX // ENGINE - added for this session")
+        lines.append("dxvk.stateCache = True")
+        lines.append(f'dxvk.logPath = "{cache_dir}"')
+        # Fewer shader-compile stalls, and relaxed barriers help on some D3D11 titles.
+        lines.append("dxvk.numCompilerThreads = 4")
+        lines.append("d3d11.relaxedBarriers = True")
+        lines.append("dxvk.hud = 0")
+        if frame_cap and frame_cap > 0:
+            lines.append(f"dxvk.maxFrameRate = {int(frame_cap)}")
+        lines.append("")
         target.write_text("\n".join(lines), encoding="utf-8")
         return "dxvk.conf بيوجّه كاش الـ shaders للهارد"
     except OSError as exc:
