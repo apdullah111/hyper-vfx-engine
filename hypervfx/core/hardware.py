@@ -34,6 +34,10 @@ INTEGRATED_MARKERS = (
     "vega 11",
     "microsoft basic display",
     "microsoft basic render",
+    "microsoft hyper-v video",
+    "hyper-v video",
+    "remote display adapter",
+    "standard vga",
     "llvmpipe",
 )
 DEDICATED_MARKERS = (
@@ -224,6 +228,8 @@ def _vulkan_present() -> bool:
 
 def is_integrated(gpu_name: str) -> bool:
     name = (gpu_name or "").lower()
+    if not name.strip():
+        return True  # nothing detected: assume the weakest case, never the strongest
     if any(marker in name for marker in DEDICATED_MARKERS):
         return False
     return any(marker in name for marker in INTEGRATED_MARKERS)

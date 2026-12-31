@@ -47,3 +47,22 @@ def test_reasons_are_always_named(tmp_path):
     verdict = build_verdict(hw(), pe(("d3d9.dll",), 2010), tmp_path)
     assert verdict.reasons
     assert verdict.headline
+
+
+def test_unknown_gpu_is_treated_as_weak():
+    from hypervfx.core.hardware import is_integrated
+
+    assert is_integrated("") is True
+    assert is_integrated("Microsoft Hyper-V Video") is True
+    assert is_integrated("NVIDIA GeForce GTX 1650") is False
+
+
+def test_auto_level_follows_the_hardware(tmp_path):
+    from hypervfx.core.engine import Engine
+    from hypervfx.core.paths import Layout
+
+    engine = Engine(Layout(tmp_path))
+    engine.hw = hw(integrated=True)
+    assert engine.auto_level() == "VERY HIGH"
+    engine.hw = hw(integrated=False, vram=6.0, ram=16)
+    assert engine.auto_level() == "LOW"

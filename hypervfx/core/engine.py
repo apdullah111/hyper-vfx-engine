@@ -197,7 +197,7 @@ class Engine:
     # -- launch -------------------------------------------------------------
     def auto_level(self) -> str:
         """No switch for him to press: the hardware decides the level."""
-        if self.hw.gpu_integrated or (0 < self.hw.vram_gb < 2):
+        if not self.hw.gpu or self.hw.gpu_integrated or (0 < self.hw.vram_gb < 2):
             return "VERY HIGH"
         if self.hw.ram_gb and self.hw.ram_gb < 8:
             return "NORMAL"
