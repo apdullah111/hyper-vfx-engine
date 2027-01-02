@@ -432,6 +432,14 @@ class MainWindow(QMainWindow):
             text += "<br>" + " · ".join(verd.reasons[:3])
         if verd.advice:
             text += f"<br><span style='color:{MUTED};'>{verd.advice[0]}</span>"
+        protection = self.engine.protection(game)
+        if protection is not None:
+            text += (
+                f"<br><span style='color:{BAD}; font-weight:700;'>"
+                f"لعبة أونلاين بحماية {protection.vendor}: مش هلمس ملفاتها خالص "
+                f"(مفيش حقن ولا إعدادات)، هشغّلها بخطة الطاقة وأولوية العملية بس."
+                f"</span>"
+            )
         self.verdict_label.setText(text)
         if game.profile:
             position = self.profile_box.findData(game.profile)
@@ -549,6 +557,9 @@ class MainWindow(QMainWindow):
         profile_id = self.profile_box.currentData() or ""
         game.profile = profile_id
         self._save_library()
+        protection = self.engine.protection(game)
+        if protection is not None:
+            self._log(f"{game.name}: {protection.vendor} - تشغيل آمن بدون أي حقن")
         save_choice = self._ask_save_conflict(game)
         sound.play(self.layout_.cache, self.engine.settings.sound)
         self._log(f"بشغّل {game.name} ...")

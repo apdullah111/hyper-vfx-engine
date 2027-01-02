@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import cache, library, power, process, profiles, runtimes, saves, settings as settings_mod, undo, verdict, wrappers
+from . import anticheat, cache, library, power, process, profiles, runtimes, saves, settings as settings_mod, undo, verdict, wrappers
 from .hardware import Hardware, detect
 from .journal import Journal
 from .paths import Layout
@@ -195,6 +195,10 @@ class Engine:
         return info, verdict.build_verdict(self.hw, info, Path(game.folder))
 
     # -- launch -------------------------------------------------------------
+    def protection(self, game: library.Game) -> anticheat.Detection | None:
+        """Public check the interface uses to warn before a launch."""
+        return anticheat.detect(Path(game.folder))
+
     def auto_level(self) -> str:
         """No switch for him to press: the hardware decides the level."""
         if not self.hw.gpu or self.hw.gpu_integrated or (0 < self.hw.vram_gb < 2):
@@ -227,8 +231,19 @@ class Engine:
         backup_dir = self.layout.backup_dir(journal.session.id)
         game_dir = Path(game.folder)
 
-        # 1) wrappers, only when the evidence supports them
-        if info is not None and level in ("VERY HIGH", "NORMAL"):
+        # An anti-cheat means read-only: nothing is written into this folder.
+        protection = anticheat.detect(game_dir)
+        read_only = protection is not None
+        if protection is not None:
+            report.add("حماية اللعبة", True, protection.message)
+            self.log(f"{game.name}: {protection.vendor} - تشغيل آمن بدون أي حقن")
+            journal.record("note", note=f"read-only: {protection.vendor} في {game.name}")
+
+        # 1) wrappers, only when the evidence supports them and the game is unprotected
+        if read_only:
+            report.add("حقن الـ wrapper", True,
+                       f"اترفض: {protection.vendor} موجودة في فولدر اللعبة. مش هتحقن أي ملف.")
+        elif info is not None and level in ("VERY HIGH", "NORMAL"):
             available = wrappers.installed_wrappers(self.layout)
             decision = wrappers.decide(
                 info.graphics_dlls, info.arch, self.hw.vulkan, available, self.hw.gpu_integrated
@@ -252,7 +267,9 @@ class Engine:
             report.add("حقن الـ wrapper", True, "اتخطّى - المستوى LOW أو الملف غير مقروء")
 
         # 2) portable runtime repair - the step that turns "refuses to start" into "starts"
-        if info is not None:
+        if read_only:
+            report.add("مكتبات التشغيل", True, "اتخطّى: مفيش كتابة في فولدر لعبة محمية")
+        elif info is not None:
             missing = runtimes.resolve_missing(game_dir, info)
             if missing:
                 repair = runtimes.repair(self.layout, game_dir, missing, info.arch, journal, backup_dir)
@@ -276,7 +293,9 @@ class Engine:
             report.add("الحفظ المحمول", True, "ملقيتش مجلد حفظ لهذه اللعبة على الجهاز ده")
 
         # 4) config profile
-        if profile_id:
+        if read_only:
+            report.add("بروفايل الإعدادات", True, "اتخطّى: مفيش كتابة في فولدر لعبة محمية")
+        elif profile_id:
             profile = next((p for p in profiles.list_profiles(self.layout) if p.id == profile_id), None)
             if profile:
                 applied, messages = profiles.apply(self.layout, game_dir, profile, journal, backup_dir)
@@ -292,6 +311,13 @@ class Engine:
             proc = process.spawn(Path(game.exe), env=env)
         except OSError as exc:
             report.add("تشغيل اللعبة", False, f"فشل التشغيل: {exc}")
+            # The game never started, so nothing injected may stay behind.
+            self.log("اللعبة مفتحتش - برجّع أي ملف اتحط في فولدرها")
+            for result in undo.restore_all(journal):
+                report.add("ترجيع", result.ok, result.message)
+            cache.cleanup(cache_dir)
+            journal.close()
+            self.journal = None
             return report
         self._proc = proc
         ok, message = process.raise_priority(proc.pid)
